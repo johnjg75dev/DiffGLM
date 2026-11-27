@@ -1,0 +1,754 @@
+     1→"use client"
+     2→
+     3→// ============================================================
+     4→// DiffusionLab — Design Studio
+     5→// Model architecture, dataset (synthetic / real / uploads),
+     6→// diffusion schedule, training hyperparameters, live benchmark.
+     7→// ============================================================
+     8→
+     9→import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+    10→import { toast } from "sonner"
+    11→import { AlertTriangle, CheckCircle2, Cpu, Database, Info, Sliders, Sparkles, Upload, X } from "lucide-react"
+    12→import { Switch } from "@/components/ui/switch"
+    13→import { Button } from "@/components/ui/button"
+    14→import { Input } from "@/components/ui/input"
+    15→import { Progress } from "@/components/ui/progress"
+    16→import { SliderRow, SectionCard, StatTile, ParamChip } from "@/components/lab/primitives"
+    17→import { useLabStore } from "@/store/lab-store"
+    18→import {
+    19→  PRESETS,
+    20→  computeArchStats,
+    21→  validateConfig,
+    22→  fmtParams,
+    23→  fmtGMacs,
+    24→  fmtTime,
+    25→  imgSizeAllowedLevels,
+    26→  type LabConfig,
+    27→} from "@/lib/diffusion/types"
+    28→import { fileToPreview, loadRealManifest } from "@/lib/diffusion/dataset"
+    29→import { SchedulePreview, ArchitectureViz } from "@/components/lab/architecture-viz"
+    30→import { cn } from "@/lib/utils"
+    31→
+    32→export function DesignStudio({ onGoToTrain }: { onGoToTrain: () => void }) {
+    33→  const config = useLabStore((s) => s.config)
+    34→  const uploads = useLabStore((s) => s.uploads)
+    35→  const benchmark = useLabStore((s) => s.benchmark)
+    36→  const applyPreset = useLabStore((s) => s.applyPreset)
+    37→  const setModel = useLabStore((s) => s.setModel)
+    38→  const setDiffusion = useLabStore((s) => s.setDiffusion)
+    39→  const setTrain = useLabStore((s) => s.setTrain)
+    40→  const setSynthetic = useLabStore((s) => s.setSynthetic)
+    41→  const setUseReal = useLabStore((s) => s.setUseReal)
+    42→  const setUseSynthetic = useLabStore((s) => s.setUseSynthetic)
+    43→  const setUseUploads = useLabStore((s) => s.setUseUploads)
+    44→  const addUploads = useLabStore((s) => s.addUploads)
+    45→  const removeUpload = useLabStore((s) => s.removeUpload)
+    46→  const setRealCount = useLabStore((s) => s.setRealCount)
+    47→  useLabStore((s) => s.engine.status) // subscribe for re-render
+    48→  const fileRef = useRef<HTMLInputElement>(null)
+    49→
+    50→  const arch = useMemo(() => computeArchStats(config), [config])
+    51→  const issues = useMemo(
+    52→    () => validateConfig(config, uploads.length, benchmark.msPerStep),
+    53→    [config, uploads.length, benchmark.msPerStep],
+    54→  )
+    55→
+    56→  // benchmark on config change (debounced), only while idle
+    57→  const engineStatus = useLabStore((s) => s.engine.status)
+    58→  useEffect(() => {
+    59→    if (engineStatus !== "idle") return
+    60→    const t = setTimeout(() => {
+    61→      const st = useLabStore.getState()
+    62→      if (st.engine.status === "idle") {
+    63→        ;(window as unknown as { __labEngine?: { runBenchmark: (c: LabConfig) => void } }).__labEngine?.runBenchmark(st.config)
+    64→      }
+    65→    }, 600)
+    66→    return () => clearTimeout(t)
+    67→  }, [config, engineStatus])
+    68→
+    69→  // load real manifest for thumbnails
+    70→  const [realImages, setRealImages] = useState<{ id: string; name: string; thumb: string }[]>([])
+    71→  useEffect(() => {
+    72→    loadRealManifest()
+    73→      .then((m) => setRealImages(m.images))
+    74→      .then(() => setRealCount(realImagesCount()))
+    75→      .catch(() => setRealImages([]))
+    76→    function realImagesCount() {
+    77→      return 16
+    78→    }
+    79→  }, [setRealCount])
+    80→
+    81→  const handleUpload = useCallback(
+    82→    async (files: FileList | null) => {
+    83→      if (!files || files.length === 0) return
+    84→      const imgs = []
+    85→      for (const file of Array.from(files).slice(0, 24)) {
+    86→        if (!file.type.startsWith("image/")) continue
+    87→        try {
+    88→          imgs.push(await fileToPreview(file))
+    89→        } catch {
+    90→          // skip
+    91→        }
+    92→      }
+    93→      if (imgs.length > 0) {
+    94→        addUploads(imgs)
+    95→        setUseUploads(true)
+    96→        toast.success(`${imgs.length} image${imgs.length > 1 ? "s" : ""} added`, {
+    97→          description: "They'll be resized to the model's input and learned during training.",
+    98→        })
+    99→      }
+   100→    },
+   101→    [addUploads, setUseUploads],
+   102→  )
+   103→
+   104→  const datasetCount =
+   105→    (config.useSynthetic ? config.synthetic.count : 0) +
+   106→    (config.useReal ? 16 : 0) +
+   107→    (config.useUploads ? uploads.length : 0)
+   108→
+   109→  const estMinutes =
+   110→    benchmark.msPerStep !== null ? (benchmark.msPerStep * config.train.steps) / 60000 : null
+   111→
+   112→  return (
+   113→    <div className="space-y-4 pb-8">
+   114→      {/* presets */}
+   115→      <SectionCard title="Presets" icon={Sparkles}>
+   116→        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+   117→          {PRESETS.map((p) => (
+   118→            <button
+   119→              key={p.id}
+   120→              onClick={() => applyPreset(p.id)}
+   121→              className={cn(
+   122→                "rounded-lg border p-3 text-left transition-all hover:border-emerald-500/50 hover:bg-emerald-500/5",
+   123→                config.presetId === p.id
+   124→                  ? "border-emerald-500/60 bg-emerald-500/10"
+   125→                  : "border-border/60 bg-background/40",
+   126→              )}
+   127→              data-testid={`preset-${p.id}`}
+   128→            >
+   129→              <div className="text-xs font-semibold">{p.name}</div>
+   130→              <div className="mt-0.5 text-[10px] leading-tight text-muted-foreground">{p.tagline}</div>
+   131→            </button>
+   132→          ))}
+   133→        </div>
+   134→      </SectionCard>
+   135→
+   136→      <div className="grid gap-4 lg:grid-cols-2">
+   137→        {/* architecture */}
+   138→        <SectionCard title="U-Net Architecture" icon={Cpu} right={<ParamChip label="params" value={fmtParams(arch.unetParams)} />}>
+   139→          <div className="space-y-4">
+   140→            <div className="grid grid-cols-2 gap-3">
+   141→              <div className="space-y-1.5">
+   142→                <span className="text-xs font-medium">Image size</span>
+   143→                <div className="flex gap-1.5">
+   144→                  {([8, 16, 32] as const).map((sz) => (
+   145→                    <button
+   146→                      key={sz}
+   147→                      onClick={() => {
+   148→                        const maxLevels = imgSizeAllowedLevels(sz)
+   149→                        const mult = config.model.channelMult.slice(0, maxLevels)
+   150→                        while (mult.length < 2) mult.push(mult.length + 1)
+   151→                        setModel({ imgSize: sz, channelMult: mult, attnLevels: config.model.attnLevels.slice(0, mult.length) })
+   152→                      }}
+   153→                      className={cn(
+   154→                        "flex-1 rounded-md border px-2 py-1.5 font-mono text-xs transition-colors",
+   155→                        config.model.imgSize === sz
+   156→                          ? "border-emerald-500/60 bg-emerald-500/10 text-emerald-400"
+   157→                          : "border-border/60 hover:border-emerald-500/40",
+   158→                      )}
+   159→                    >
+   160→                      {sz}px
+   161→                    </button>
+   162→                  ))}
+   163→                </div>
+   164→              </div>
+   165→              <div className="space-y-1.5">
+   166→                <span className="text-xs font-medium">Channels</span>
+   167→                <div className="flex gap-1.5">
+   168→                  {([1, 3] as const).map((c) => (
+   169→                    <button
+   170→                      key={c}
+   171→                      onClick={() => setModel({ channels: c })}
+   172→                      className={cn(
+   173→                        "flex-1 rounded-md border px-2 py-1.5 font-mono text-xs transition-colors",
+   174→                        config.model.channels === c
+   175→                          ? "border-emerald-500/60 bg-emerald-500/10 text-emerald-400"
+   176→                          : "border-border/60 hover:border-emerald-500/40",
+   177→                      )}
+   178→                    >
+   179→                      {c === 1 ? "grayscale" : "RGB"}
+   180→                    </button>
+   181→                  ))}
+   182→                </div>
+   183→              </div>
+   184→            </div>
+   185→
+   186→            <SliderRow
+   187→              label="Base channels"
+   188→              value={config.model.baseCh}
+   189→              min={8}
+   190→              max={64}
+   191→              step={4}
+   192→              onChange={(v) => {
+   193→                const mult = config.model.channelMult.map((m) => m)
+   194→                setModel({ baseCh: v, channelMult: mult })
+   195→              }}
+   196→              display={String(config.model.baseCh)}
+   197→              hint="Width of the first level. Everything scales from here."
+   198→            />
+   199→
+   200→            <div>
+   201→              <div className="mb-2 flex items-baseline justify-between">
+   202→                <span className="text-xs font-medium">Resolution levels</span>
+   203→                <span className="font-mono text-[11px] text-emerald-300">{config.model.channelMult.length} levels</span>
+   204→              </div>
+   205→              <div className="space-y-2">
+   206→                {config.model.channelMult.map((mult, i) => {
+   207→                  const res = config.model.imgSize / 2 ** i
+   208→                  return (
+   209→                    <div key={i} className="flex items-center gap-2">
+   210→                      <span className="w-12 font-mono text-[10px] text-muted-foreground">{res}×{res}</span>
+   211→                      <input
+   212→                        type="range"
+   213→                        min={1}
+   214→                        max={4}
+   215→                        step={1}
+   216→                        value={mult}
+   217→                        onChange={(e) => {
+   218→                          const next = [...config.model.channelMult]
+   219→                          next[i] = Number(e.target.value)
+   220→                          setModel({ channelMult: next })
+   221→                        }}
+   222→                        className="flex-1 accent-emerald-500"
+   223→                        aria-label={`level ${i} multiplier`}
+   224→                      />
+   225→                      <span className="w-16 text-right font-mono text-[10px] text-emerald-300">
+   226→                        {config.model.baseCh * mult}ch
+   227→                      </span>
+   228→                      <button
+   229→                        onClick={() => {
+   230→                          const next = [...config.model.attnLevels]
+   231→                          next[i] = !next[i]
+   232→                          setModel({ attnLevels: next })
+   233→                        }}
+   234→                        className={cn(
+   235→                          "rounded border px-1.5 py-0.5 font-mono text-[9px] transition-colors",
+   236→                          config.model.attnLevels[i]
+   237→                            ? "border-emerald-500/60 bg-emerald-500/10 text-emerald-400"
+   238→                            : "border-border/60 text-muted-foreground hover:border-emerald-500/40",
+   239→                        )}
+   240→                        title="self-attention at this level"
+   241→                      >
+   242→                        attn
+   243→                      </button>
+   244→                    </div>
+   245→                  )
+   246→                })}
+   247→                <div className="flex gap-2 pt-1">
+   248→                  <button
+   249→                    onClick={() => {
+   250→                      if (config.model.channelMult.length >= imgSizeAllowedLevels(config.model.imgSize)) return
+   251→                      setModel({
+   252→                        channelMult: [...config.model.channelMult, config.model.channelMult.length + 1],
+   253→                        attnLevels: [...config.model.attnLevels, false],
+   254→                      })
+   255→                    }}
+   256→                    disabled={config.model.channelMult.length >= imgSizeAllowedLevels(config.model.imgSize)}
+   257→                    className="rounded border border-border/60 px-2 py-1 text-[10px] text-muted-foreground transition-colors hover:border-emerald-500/40 disabled:opacity-40"
+   258→                  >
+   259→                    + level
+   260→                  </button>
+   261→                  <button
+   262→                    onClick={() => {
+   263→                      if (config.model.channelMult.length <= 2) return
+   264→                      setModel({
+   265→                        channelMult: config.model.channelMult.slice(0, -1),
+   266→                        attnLevels: config.model.attnLevels.slice(0, -1),
+   267→                      })
+   268→                    }}
+   269→                    disabled={config.model.channelMult.length <= 2}
+   270→                    className="rounded border border-border/60 px-2 py-1 text-[10px] text-muted-foreground transition-colors hover:border-emerald-500/40 disabled:opacity-40"
+   271→                  >
+   272→                    − level
+   273→                  </button>
+   274→                </div>
+   275→              </div>
+   276→            </div>
+   277→
+   278→            <SliderRow
+   279→              label="Res blocks / level"
+   280→              value={config.model.numResBlocks}
+   281→              min={1}
+   282→              max={2}
+   283→              step={1}
+   284→              onChange={(v) => setModel({ numResBlocks: v })}
+   285→              display={String(config.model.numResBlocks)}
+   286→            />
+   287→            <SliderRow
+   288→              label="Attention heads"
+   289→              value={config.model.attnHeads}
+   290→              min={1}
+   291→              max={8}
+   292→              step={1}
+   293→              onChange={(v) => setModel({ attnHeads: v })}
+   294→              display={String(config.model.attnHeads)}
+   295→              hint="Heads must divide every attended level's channel width."
+   296→            />
+   297→            <SliderRow
+   298→              label="Time embedding dim"
+   299→              value={config.model.timeEmbDim}
+   300→              min={16}
+   301→              max={128}
+   302→              step={16}
+   303→              onChange={(v) => setModel({ timeEmbDim: v })}
+   304→              display={String(config.model.timeEmbDim)}
+   305→            />
+   306→            <div className="flex items-center justify-between">
+   307→              <div>
+   308→                <div className="text-xs font-medium">Bottleneck attention</div>
+   309→                <div className="text-[10px] text-muted-foreground">Self-attention at the deepest block.</div>
+   310→              </div>
+   311→              <Switch checked={config.model.midAttn} onCheckedChange={(v) => setModel({ midAttn: v })} />
+   312→            </div>
+   313→            <SliderRow
+   314→              label="Dropout"
+   315→              value={config.model.dropout}
+   316→              min={0}
+   317→              max={0.3}
+   318→              step={0.05}
+   319→              onChange={(v) => setModel({ dropout: v })}
+   320→              display={config.model.dropout.toFixed(2)}
+   321→            />
+   322→            <ArchitectureViz config={config} />
+   323→          </div>
+   324→        </SectionCard>
+   325→
+   326→        {/* dataset */}
+   327→        <SectionCard
+   328→          title="Training Data"
+   329→          icon={Database}
+   330→          right={<ParamChip label="images" value={datasetCount.toLocaleString()} />}
+   331→        >
+   332→          <div className="space-y-4">
+   333→            {/* synthetic */}
+   334→            <div className="rounded-lg border border-border/60 bg-background/40 p-3">
+   335→              <div className="flex items-center justify-between">
+   336→                <div>
+   337→                  <div className="text-xs font-semibold">Synthetic shape generator</div>
+   338→                  <div className="text-[10px] text-muted-foreground">
+   339→                    Procedural circles, rings, stars, gradients — infinite variety.
+   340→                  </div>
+   341→                </div>
+   342→                <Switch checked={config.useSynthetic} onCheckedChange={setUseSynthetic} />
+   343→              </div>
+   344→              {config.useSynthetic && (
+   345→                <div className="mt-3 space-y-3">
+   346→                  <SliderRow
+   347→                    label="Dataset size"
+   348→                    value={config.synthetic.count}
+   349→                    min={64}
+   350→                    max={4096}
+   351→                    step={64}
+   352→                    onChange={(v) => setSynthetic({ count: v })}
+   353→                    display={config.synthetic.count.toLocaleString()}
+   354→                  />
+   355→                  <SliderRow
+   356→                    label="Shapes per image"
+   357→                    value={config.synthetic.maxShapes}
+   358→                    min={1}
+   359→                    max={6}
+   360→                    step={1}
+   361→                    onChange={(v) => setSynthetic({ maxShapes: v })}
+   362→                    display={`1–${config.synthetic.maxShapes}`}
+   363→                  />
+   364→                  <div className="flex items-center gap-2">
+   365→                    <span className="text-[10px] text-muted-foreground">seed</span>
+   366→                    <Input
+   367→                      type="number"
+   368→                      value={config.synthetic.seed}
+   369→                      onChange={(e) => setSynthetic({ seed: Number(e.target.value) || 0 })}
+   370→                      className="h-7 w-24 font-mono text-xs"
+   371→                    />
+   372→                  </div>
+   373→                </div>
+   374→              )}
+   375→            </div>
+   376→
+   377→            {/* real photos */}
+   378→            <div className="rounded-lg border border-border/60 bg-background/40 p-3">
+   379→              <div className="flex items-center justify-between">
+   380→                <div>
+   381→                  <div className="text-xs font-semibold">Real photo set</div>
+   382→                  <div className="text-[10px] text-muted-foreground">
+   383→                    {realImages.length} bundled photographs, resized to the model input.
+   384→                  </div>
+   385→                </div>
+   386→                <Switch checked={config.useReal} onCheckedChange={setUseReal} />
+   387→              </div>
+   388→              {config.useReal && realImages.length > 0 && (
+   389→                <div className="mt-3 flex flex-wrap gap-1.5">
+   390→                  {realImages.map((img) => (
+   391→                    <img
+   392→                      key={img.id}
+   393→                      src={img.thumb}
+   394→                      alt={img.name}
+   395→                      className="size-10 rounded border border-border/60 object-cover"
+   396→                      loading="lazy"
+   397→                    />
+   398→                  ))}
+   399→                </div>
+   400→              )}
+   401→            </div>
+   402→
+   403→            {/* uploads */}
+   404→            <div className="rounded-lg border border-border/60 bg-background/40 p-3">
+   405→              <div className="flex items-center justify-between">
+   406→                <div>
+   407→                  <div className="text-xs font-semibold">Your images</div>
+   408→                  <div className="text-[10px] text-muted-foreground">
+   409→                    Upload photos — the model learns to draw them.
+   410→                  </div>
+   411→                </div>
+   412→                <Switch
+   413→                  checked={config.useUploads && uploads.length > 0}
+   414→                  onCheckedChange={(v) => uploads.length > 0 && setUseUploads(v)}
+   415→                />
+   416→              </div>
+   417→              <div className="mt-3">
+   418→                <input
+   419→                  ref={fileRef}
+   420→                  type="file"
+   421→                  accept="image/*"
+   422→                  multiple
+   423→                  className="hidden"
+   424→                  onChange={(e) => {
+   425→                    handleUpload(e.target.files)
+   426→                    e.target.value = ""
+   427→                  }}
+   428→                />
+   429→                <button
+   430→                  onClick={() => fileRef.current?.click()}
+   431→                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-border/70 px-3 py-4 text-xs text-muted-foreground transition-colors hover:border-emerald-500/50 hover:text-foreground"
+   432→                  data-testid="upload-button"
+   433→                >
+   434→                  <Upload className="size-3.5" aria-hidden />
+   435→                  drop or select images
+   436→                </button>
+   437→                {uploads.length > 0 && (
+   438→                  <div className="mt-3 flex flex-wrap gap-1.5">
+   439→                    {uploads.map((u) => (
+   440→                      <div key={u.id} className="group relative">
+   441→                            <img
+   442→                          src={u.previewUrl}
+   443→                          alt={u.name}
+   444→                          className="size-10 rounded border border-border/60 object-cover"
+   445→                        />
+   446→                        <button
+   447→                          onClick={() => removeUpload(u.id)}
+   448→                          className="absolute -right-1 -top-1 hidden size-4 items-center justify-center rounded-full bg-rose-500 text-white group-hover:flex"
+   449→                          aria-label={`remove ${u.name}`}
+   450→                        >
+   451→                          <X className="size-2.5" aria-hidden />
+   452→                        </button>
+   453→                      </div>
+   454→                    ))}
+   455→                  </div>
+   456→                )}
+   457→              </div>
+   458→            </div>
+   459→
+   460→            <div className="grid grid-cols-3 gap-2">
+   461→              <StatTile label="Train" value={(Math.round(datasetCount * (1 - config.train.holdout))).toLocaleString()} sub="images" />
+   462→              <StatTile label="Val" value={Math.round(datasetCount * config.train.holdout).toLocaleString()} sub="held out" />
+   463→              <StatTile label="MACs/fwd" value={fmtGMacs(arch.macsPerSampleFwd)} sub="per sample" />
+   464→            </div>
+   465→          </div>
+   466→        </SectionCard>
+   467→      </div>
+   468→
+   469→      <div className="grid gap-4 lg:grid-cols-2">
+   470→        {/* diffusion schedule */}
+   471→        <SectionCard title="Diffusion Schedule" icon={Sliders}>
+   472→          <div className="space-y-4">
+   473→            <SliderRow
+   474→              label="Timesteps T"
+   475→              value={config.diffusion.timesteps}
+   476→              min={100}
+   477→              max={1000}
+   478→              step={50}
+   479→              onChange={(v) => setDiffusion({ timesteps: v })}
+   480→              display={String(config.diffusion.timesteps)}
+   481→              hint="Discretization of the noising process."
+   482→            />
+   483→            <div>
+   484→              <div className="mb-2 text-xs font-medium">Beta schedule</div>
+   485→              <div className="flex gap-1.5">
+   486→                {(["linear", "cosine", "quadratic"] as const).map((b) => (
+   487→                  <button
+   488→                    key={b}
+   489→                    onClick={() => setDiffusion({ betaSchedule: b })}
+   490→                    className={cn(
+   491→                      "flex-1 rounded-md border px-2 py-1.5 font-mono text-[11px] transition-colors",
+   492→                      config.diffusion.betaSchedule === b
+   493→                        ? "border-emerald-500/60 bg-emerald-500/10 text-emerald-400"
+   494→                        : "border-border/60 hover:border-emerald-500/40",
+   495→                    )}
+   496→                  >
+   497→                    {b}
+   498→                  </button>
+   499→                ))}
+   500→              </div>
+   501→            </div>
+   502→            {config.diffusion.betaSchedule !== "cosine" && (
+   503→              <div className="grid grid-cols-2 gap-3">
+   504→                <div className="space-y-1.5">
+   505→                  <span className="text-[11px] text-muted-foreground">β start</span>
+   506→                  <Input
+   507→                    type="number"
+   508→                    step="0.00005"
+   509→                    value={config.diffusion.betaStart}
+   510→                    onChange={(e) => setDiffusion({ betaStart: Number(e.target.value) })}
+   511→                    className="h-8 font-mono text-xs"
+   512→                  />
+   513→                </div>
+   514→                <div className="space-y-1.5">
+   515→                  <span className="text-[11px] text-muted-foreground">β end</span>
+   516→                  <Input
+   517→                    type="number"
+   518→                    step="0.005"
+   519→                    value={config.diffusion.betaEnd}
+   520→                    onChange={(e) => setDiffusion({ betaEnd: Number(e.target.value) })}
+   521→                    className="h-8 font-mono text-xs"
+   522→                  />
+   523→                </div>
+   524→              </div>
+   525→            )}
+   526→            <SchedulePreview config={config} />
+   527→          </div>
+   528→        </SectionCard>
+   529→
+   530→        {/* training hyperparams */}
+   531→        <SectionCard title="Training" icon={Sliders}>
+   532→          <div className="space-y-4">
+   533→            <div className="grid grid-cols-2 gap-3">
+   534→              <SliderRow
+   535→                label="Steps"
+   536→                value={config.train.steps}
+   537→                min={100}
+   538→                max={5000}
+   539→                step={50}
+   540→                onChange={(v) => setTrain({ steps: v })}
+   541→                display={config.train.steps.toLocaleString()}
+   542→              />
+   543→              <SliderRow
+   544→                label="Batch size"
+   545→                value={config.train.batchSize}
+   546→                min={2}
+   547→                max={32}
+   548→                step={1}
+   549→                onChange={(v) => setTrain({ batchSize: v })}
+   550→                display={String(config.train.batchSize)}
+   551→              />
+   552→            </div>
+   553→            <div className="space-y-1.5">
+   554→              <div className="flex items-baseline justify-between">
+   555→                <span className="text-xs font-medium">Learning rate</span>
+   556→                <span className="font-mono text-xs text-emerald-300">
+   557→                  {config.train.learningRate.toExponential(2)}
+   558→                </span>
+   559→              </div>
+   560→              <input
+   561→                type="range"
+   562→                min={-5}
+   563→                max={-2}
+   564→                step={0.05}
+   565→                value={Math.log10(config.train.learningRate)}
+   566→                onChange={(e) => setTrain({ learningRate: 10 ** Number(e.target.value) })}
+   567→                className="w-full accent-emerald-500"
+   568→                aria-label="learning rate (log scale)"
+   569→              />
+   570→              <p className="text-[10px] text-muted-foreground">log scale — 1e-4 … 1e-2</p>
+   571→            </div>
+   572→            <div>
+   573→              <div className="mb-2 text-xs font-medium">LR schedule</div>
+   574→              <div className="flex gap-1.5">
+   575→                {(["constant", "warmup-cosine", "warmup-linear"] as const).map((l) => (
+   576→                  <button
+   577→                    key={l}
+   578→                    onClick={() => setTrain({ lrScheduler: l })}
+   579→                    className={cn(
+   580→                      "flex-1 rounded-md border px-2 py-1.5 font-mono text-[10px] transition-colors",
+   581→                      config.train.lrScheduler === l
+   582→                        ? "border-emerald-500/60 bg-emerald-500/10 text-emerald-400"
+   583→                        : "border-border/60 hover:border-emerald-500/40",
+   584→                    )}
+   585→                  >
+   586→                    {l}
+   587→                  </button>
+   588→                ))}
+   589→              </div>
+   590→            </div>
+   591→            <div className="grid grid-cols-2 gap-3">
+   592→              <SliderRow
+   593→                label="Warmup steps"
+   594→                value={config.train.warmupSteps}
+   595→                min={0}
+   596→                max={500}
+   597→                step={10}
+   598→                onChange={(v) => setTrain({ warmupSteps: v })}
+   599→                display={String(config.train.warmupSteps)}
+   600→              />
+   601→              <SliderRow
+   602→                label="Grad clip"
+   603→                value={config.train.gradClip}
+   604→                min={0}
+   605→                max={5}
+   606→                step={0.25}
+   607→                onChange={(v) => setTrain({ gradClip: v })}
+   608→                display={config.train.gradClip === 0 ? "off" : config.train.gradClip.toFixed(2)}
+   609→              />
+   610→            </div>
+   611→            <div>
+   612→              <div className="mb-2 text-xs font-medium">Optimizer</div>
+   613→              <div className="flex gap-1.5">
+   614→                {(["adamw", "adam", "sgd"] as const).map((o) => (
+   615→                  <button
+   616→                    key={o}
+   617→                    onClick={() => setTrain({ optimizer: o })}
+   618→                    className={cn(
+   619→                      "flex-1 rounded-md border px-2 py-1.5 font-mono text-[11px] uppercase transition-colors",
+   620→                      config.train.optimizer === o
+   621→                        ? "border-emerald-500/60 bg-emerald-500/10 text-emerald-400"
+   622→                        : "border-border/60 hover:border-emerald-500/40",
+   623→                    )}
+   624→                  >
+   625→                    {o}
+   626→                  </button>
+   627→                ))}
+   628→              </div>
+   629→            </div>
+   630→            <div className="grid grid-cols-2 gap-3">
+   631→              <SliderRow
+   632→                label="EMA decay"
+   633→                value={config.train.emaDecay}
+   634→                min={0}
+   635→                max={0.9995}
+   636→                step={0.0005}
+   637→                onChange={(v) => setTrain({ emaDecay: v })}
+   638→                display={config.train.emaDecay === 0 ? "off" : config.train.emaDecay.toFixed(4)}
+   639→                hint="Averaged weights used for sampling."
+   640→              />
+   641→              <SliderRow
+   642→                label="Validation split"
+   643→                value={config.train.holdout}
+   644→                min={0}
+   645→                max={0.3}
+   646→                step={0.05}
+   647→                onChange={(v) => setTrain({ holdout: v })}
+   648→                display={`${Math.round(config.train.holdout * 100)}%`}
+   649→              />
+   650→            </div>
+   651→            <div className="flex items-center gap-4">
+   652→              <label className="flex items-center gap-2 text-xs">
+   653→                <Switch
+   654→                  checked={config.train.augmentHFlip}
+   655→                  onCheckedChange={(v) => setTrain({ augmentHFlip: v })}
+   656→                />
+   657→                h-flip aug
+   658→              </label>
+   659→              <label className="flex items-center gap-2 text-xs">
+   660→                <Switch
+   661→                  checked={config.train.augmentVFlip}
+   662→                  onCheckedChange={(v) => setTrain({ augmentVFlip: v })}
+   663→                />
+   664→                v-flip aug
+   665→              </label>
+   666→              <div className="ml-auto flex items-center gap-2">
+   667→                <span className="text-[10px] text-muted-foreground">seed</span>
+   668→                <Input
+   669→                  type="number"
+   670→                  value={config.train.seed}
+   671→                  onChange={(e) => setTrain({ seed: Number(e.target.value) || 0 })}
+   672→                  className="h-7 w-20 font-mono text-xs"
+   673→                />
+   674→              </div>
+   675→            </div>
+   676→          </div>
+   677→        </SectionCard>
+   678→      </div>
+   679→
+   680→      {/* readiness / benchmark */}
+   681→      <SectionCard title="Preflight" icon={CheckCircle2}>
+   682→        <div className="space-y-3">
+   683→          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+   684→            <StatTile
+   685→              label="Parameters"
+   686→              value={benchmark.params !== null ? fmtParams(benchmark.params) : fmtParams(arch.unetParams)}
+   687→              sub={benchmark.params !== null ? "actual" : "estimate"}
+   688→            />
+   689→            <StatTile
+   690→              label="Step time"
+   691→              value={benchmark.running ? "measuring…" : benchmark.msPerStep !== null ? `${benchmark.msPerStep.toFixed(0)} ms` : "—"}
+   692→              sub="benchmark on this device"
+   693→              tone={benchmark.msPerStep !== null && benchmark.msPerStep > 1500 ? "warn" : "default"}
+   694→            />
+   695→            <StatTile
+   696→              label="ETA"
+   697→              value={estMinutes !== null ? fmtTime(estMinutes * 60) : "—"}
+   698→              sub={`${config.train.steps.toLocaleString()} steps`}
+   699→              tone={estMinutes !== null && estMinutes > 15 ? "warn" : "good"}
+   700→            />
+   701→            <StatTile
+   702→              label="Dataset"
+   703→              value={datasetCount.toLocaleString()}
+   704→              sub={`${Math.round(datasetCount * (1 - config.train.holdout))} train / ${Math.round(datasetCount * config.train.holdout)} val`}
+   705→            />
+   706→          </div>
+   707→
+   708→          {engineStatus !== "idle" && (
+   709→            <Progress
+   710→              value={engineStatus === "completed" ? 100 : 50}
+   711→              className="h-1"
+   712→            />
+   713→          )}
+   714→
+   715→          <div className="space-y-1.5">
+   716→            {issues.map((issue, i) => (
+   717→              <div key={i} className="flex items-start gap-2 text-[11px]">
+   718→                {issue.severity === "error" ? (
+   719→                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-rose-400" aria-hidden />
+   720→                ) : issue.severity === "warn" ? (
+   721→                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-400" aria-hidden />
+   722→                ) : (
+   723→                  <Info className="mt-0.5 size-3.5 shrink-0 text-emerald-400" aria-hidden />
+   724→                )}
+   725→                <div>
+   726→                  <span className="font-medium">{issue.title}</span>
+   727→                  <span className="text-muted-foreground"> — {issue.message}</span>
+   728→                </div>
+   729→              </div>
+   730→            ))}
+   731→          </div>
+   732→
+   733→          <Button
+   734→            onClick={() => {
+   735→              const hasSource =
+   736→                config.useSynthetic || config.useReal || (config.useUploads && uploads.length > 0)
+   737→              if (!hasSource) {
+   738→                toast.error("No training data", { description: "Enable a dataset source first." })
+   739→                return
+   740→              }
+   741→              onGoToTrain()
+   742→            }}
+   743→            className="w-full bg-emerald-600 font-semibold text-white hover:bg-emerald-500"
+   744→            size="lg"
+   745→            data-testid="goto-train"
+   746→          >
+   747→            Start training →
+   748→          </Button>
+   749→        </div>
+   750→      </SectionCard>
+   751→    </div>
+   752→  )
+   753→}
+   754→
